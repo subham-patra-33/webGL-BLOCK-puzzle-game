@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b14" />
+  <meta name="description" content="Blocksmith — A polished 3D WebGL block puzzle game. Place bevelled 3D blocks, clear lines, chain combos, and beat your best score." />
+  <title>Blocksmith — 3D WebGL Block Puzzle</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" />
+  <script type="module" crossorigin src="/assets/index-CPvT5uqy.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/three-MAB7RWob.js">
+  <link rel="stylesheet" crossorigin href="/assets/index-BCVA8SCi.css">
+</head>
+<body>
+  <div id="loadingScreen" class="loading-screen" role="status" aria-live="polite" aria-busy="true">
+    <div class="loading-card">
+      <div class="loading-cube" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+      <div class="loading-title">BLOCK<span>SMITH</span></div>
+      <div class="loading-bar" aria-hidden="true"><span id="loadingFill"></span></div>
+      <div id="loadingStatus" class="loading-sub">INITIALIZING ENGINE</div>
+    </div>
+  </div>
+
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand" aria-label="Blocksmith">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+            <rect x="3" y="3" width="8" height="8" rx="1.8" />
+            <rect x="13" y="3" width="8" height="8" rx="1.8" />
+            <rect x="3" y="13" width="8" height="8" rx="1.8" />
+            <rect x="13" y="13" width="8" height="8" rx="1.8" fill="currentColor" fill-opacity="0.35" />
+          </svg>
+        </span>
+        <span>BLOCK<span class="brand-light">SMITH</span></span>
+      </div>
+
+      <div class="hud-stats" aria-label="Game stats">
+        <div class="hud-stat primary">
+          <span class="hud-label">SCORE</span>
+          <strong id="score">0</strong>
+        </div>
+        <div class="hud-divider" aria-hidden="true"></div>
+        <div class="hud-stat">
+          <span class="hud-label">BEST</span>
+          <strong id="best">0</strong>
+        </div>
+        <div class="hud-divider desktop-only" aria-hidden="true"></div>
+        <div class="hud-stat desktop-only">
+          <span class="hud-label">LINES</span>
+          <strong id="lines">0</strong>
+        </div>
+        <div class="hud-divider desktop-only" aria-hidden="true"></div>
+        <div class="hud-stat desktop-only">
+          <span class="hud-label">COMBO</span>
+          <strong id="combo">0×</strong>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button id="restartBtn" class="icon-btn" type="button" aria-label="Restart game" title="Restart (R)">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+        </button>
+        <button id="soundBtn" class="icon-btn" type="button" aria-label="Mute sound" aria-pressed="true" title="Toggle sound (M)">
+          <svg id="soundIconOn" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+          <svg id="soundIconOff" class="hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="23" y1="9" x2="17" y2="15" />
+            <line x1="17" y1="9" x2="23" y2="15" />
+          </svg>
+        </button>
+        <button id="helpBtn" class="icon-btn" type="button" aria-label="How to play" title="How to play">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9.5" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="mobile-meta" aria-hidden="false">
+      <span>LINES <strong id="linesMobile">0</strong></span>
+      <span>BEST COMBO <strong id="comboMobile">0×</strong></span>
+      <span id="rendererBadge" class="renderer-badge">3D</span>
+    </div>
+
+    <main class="playfield">
+      <div id="boardStage" class="board-stage" aria-label="10 by 10 3D puzzle board">
+        <div id="boardFallback" class="board-fallback hidden" role="grid" aria-label="10 by 10 puzzle board"></div>
+        <div id="toastLayer" class="toast-layer" aria-live="polite" aria-atomic="true"></div>
+      </div>
+
+      <section class="tray-dock" aria-label="Available pieces">
+        <div class="tray-header">
+          <span id="trayHint" class="tray-hint">Drag or tap a piece to place</span>
+        </div>
+        <div id="tray" class="tray"></div>
+      </section>
+    </main>
+
+    <div id="gameOver" class="game-over hidden" role="dialog" aria-modal="true" aria-labelledby="gameOverTitle">
+      <div class="over-card">
+        <span class="eyebrow">NO MOVES LEFT</span>
+        <h2 id="gameOverTitle">Game Over</h2>
+        <div id="newBestBadge" class="new-best-badge hidden">NEW PERSONAL BEST</div>
+        <div class="over-score-block">
+          <span class="hud-label">FINAL SCORE</span>
+          <strong id="finalScore">0</strong>
+        </div>
+        <div class="over-stats">
+          <div><span class="hud-label">BEST</span><strong id="finalBest">0</strong></div>
+          <div><span class="hud-label">LINES</span><strong id="finalLines">0</strong></div>
+          <div><span class="hud-label">MAX COMBO</span><strong id="finalCombo">0×</strong></div>
+        </div>
+        <button id="playAgainBtn" class="primary-btn" type="button">
+          Play Again <span aria-hidden="true">→</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="contextBanner" class="context-banner hidden" role="alert">
+      WebGL context lost — switched to 2D board. Restoring automatically if available…
+    </div>
+  </div>
+
+  <dialog id="helpDialog" class="help-dialog">
+    <button class="dialog-close" id="closeHelp" type="button" aria-label="Close help">×</button>
+    <span class="eyebrow">HOW TO PLAY</span>
+    <h2>Build smart. Clear big.</h2>
+    <ol>
+      <li>Pick one of the three 3D pieces from the tray below.</li>
+      <li><strong>Drag</strong> it smoothly onto the 10×10 board — or <strong>tap</strong> a piece and then tap a target cell.</li>
+      <li>Blocks highlight when a drop would complete a full row or column.</li>
+      <li>Clear multiple lines at once to trigger combo bonuses and burst effects.</li>
+      <li>The run ends when none of the remaining pieces fit.</li>
+    </ol>
+    <div class="help-keys">
+      <span><kbd>R</kbd> Restart</span>
+      <span><kbd>M</kbd> Mute</span>
+      <span><kbd>Esc</kbd> Cancel</span>
+    </div>
+    <button class="primary-btn full-width" id="gotItBtn" type="button">Got it <span aria-hidden="true">→</span></button>
+  </dialog>
+
+</body>
+</html>
