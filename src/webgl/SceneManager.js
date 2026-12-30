@@ -19,13 +19,15 @@ function easeOutCubic(t) {
 }
 
 export class SceneManager {
-  constructor({ stageEl, onContextLost, onContextRestored }) {
+  constructor({ mountEl, stageEl, onContextLost, onContextRestored }) {
+    this.mountEl = mountEl || document.body;
     this.stageEl = stageEl;
     this.onContextLost = onContextLost;
     this.onContextRestored = onContextRestored;
 
     this.ready = false;
     this.paused = false;
+    this.minimized = false;
     this.rafId = 0;
 
     this.scene = null;
@@ -123,7 +125,7 @@ export class SceneManager {
       canvas.setAttribute('aria-hidden', 'true');
       canvas.addEventListener('webglcontextlost', this._onContextLost, false);
       canvas.addEventListener('webglcontextrestored', this._onContextRestored, false);
-      document.body.prepend(canvas);
+      this.mountEl.prepend(canvas);
 
       report(35, 'GENERATING LIGHTING ENVIRONMENT');
       // Studio environment for soft glossy bevel reflections
@@ -559,10 +561,11 @@ export class SceneManager {
   }
 
   resize() {
-    if (!this.ready || !this.stageEl) return;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    if (w === 0 || h === 0) return;
+    if (!this.ready || !this.stageEl || this.minimized) return;
+    const mountRect = this.mountEl.getBoundingClientRect();
+    const w = Math.round(mountRect.width);
+    const h = Math.round(mountRect.height);
+    if (w <= 0 || h <= 0) return;
 
     this.renderer.setPixelRatio(this._getOptimalPixelRatio());
     this.renderer.setSize(w, h, false);
@@ -571,8 +574,8 @@ export class SceneManager {
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const stageSize = Math.min(rect.width, rect.height);
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
+    const cx = rect.left - mountRect.left + rect.width / 2;
+    const cy = rect.top - mountRect.top + rect.height / 2;
 
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
     // Tight world span so the complete 11.35-unit board and sculpted rails stay fully visible and centered
@@ -583,6 +586,7 @@ export class SceneManager {
     this.camera.setViewOffset(w, h, w / 2 - cx, h / 2 - cy, w, h);
     this.camera.updateProjectionMatrix();
     this._applyCameraTransform();
+    this.renderer.render(this.scene, this.camera);
   }
 
   _applyCameraTransform() {
@@ -598,17 +602,21 @@ export class SceneManager {
   }
 
   setPointerParallax(clientX, clientY) {
-    if (!this.ready) return;
-    const nx = (clientX / window.innerWidth) * 2 - 1;
-    const ny = (clientY / window.innerHeight) * 2 - 1;
+    if (!this.ready || this.minimized) return;
+    const rect = this.mountEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = ((clientY - rect.top) / rect.height) * 2 - 1;
     this.parallaxTarget.set(nx * 0.35, -ny * 0.22);
   }
 
   screenToGrid(clientX, clientY) {
-    if (!this.ready) return null;
+    if (!this.ready || this.minimized) return null;
+    const rect = this.mountEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
     this.ndc.set(
-      (clientX / window.innerWidth) * 2 - 1,
-      -(clientY / window.innerHeight) * 2 + 1
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
     );
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const hit = this.raycaster.ray.intersectPlane(this.boardPlane, this.hitPoint);
@@ -646,10 +654,12 @@ export class SceneManager {
   }
 
   updateFloatingPiece(clientX, clientY, snap = false) {
-    if (!this.ready || !this.dragActive) return;
+    if (!this.ready || !this.dragActive || this.minimized) return;
+    const rect = this.mountEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     this.ndc.set(
-      (clientX / window.innerWidth) * 2 - 1,
-      -(clientY / window.innerHeight) * 2 + 1
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
     );
     this.raycaster.setFromCamera(this.ndc, this.camera);
     const hit = this.raycaster.ray.intersectPlane(this.dragPlane, this.hitPoint);
@@ -827,9 +837,25 @@ export class SceneManager {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
+  setMinimized(minimized) {
+    this.minimized = Boolean(minimized);
+    if (this.minimized) {
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+      return;
+    }
+    if (!document.hidden && this.ready) {
+      this.paused = false;
+      this.resize();
+      this._startLoop();
+    }
+  }
+
   _handleVisibilityChange() {
     this.paused = document.hidden;
-    if (!this.paused && this.ready && !this.rafId) {
+    if (!this.paused && !this.minimized && this.ready && !this.rafId) {
       this._lastTime = performance.now();
       this._startLoop();
     }
@@ -860,7 +886,7 @@ export class SceneManager {
   }
 
   _loop(now) {
-    if (this.paused || !this.ready) {
+    if (this.paused || this.minimized || !this.ready) {
       this.rafId = 0;
       return;
     }

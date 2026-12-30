@@ -1,14 +1,20 @@
 import './style.css';
 import { BOARD_SIZE, BLOCK_PALETTE, SHAPES, STORAGE_KEYS } from './constants.js';
 import { SoundEngine } from './audio.js';
-import { SceneManager } from './webgl/SceneManager.js';
+import { BoardRenderer2D } from './canvas/BoardRenderer2D.js';
+import { initAnalytics, trackEvent } from './services/analytics.js';
+import { LeaderboardClient, getPlayerId, getPlayerName, setPlayerName } from './services/leaderboard.js';
+import { AD_SLOTS, initAdSense, mountAdSlot } from './services/ads.js';
 
 // DOM Elements
 const loadingScreenEl = document.querySelector('#loadingScreen');
 const loadingFillEl = document.querySelector('#loadingFill');
 const loadingStatusEl = document.querySelector('#loadingStatus');
+const gameWindowEl = document.querySelector('#gameWindow');
+const maximizeBtn = document.querySelector('#maximizeBtn');
+const iconMaximize = document.querySelector('#iconMaximize');
+const iconRestore = document.querySelector('#iconRestore');
 const boardStageEl = document.querySelector('#boardStage');
-const boardFallbackEl = document.querySelector('#boardFallback');
 const toastLayerEl = document.querySelector('#toastLayer');
 const trayEl = document.querySelector('#tray');
 const trayHintEl = document.querySelector('#trayHint');
@@ -18,7 +24,6 @@ const linesEl = document.querySelector('#lines');
 const comboEl = document.querySelector('#combo');
 const linesMobileEl = document.querySelector('#linesMobile');
 const comboMobileEl = document.querySelector('#comboMobile');
-const rendererBadgeEl = document.querySelector('#rendererBadge');
 const gameOverEl = document.querySelector('#gameOver');
 const newBestBadgeEl = document.querySelector('#newBestBadge');
 const finalScoreEl = document.querySelector('#finalScore');
@@ -30,6 +35,23 @@ const soundBtn = document.querySelector('#soundBtn');
 const soundIconOn = document.querySelector('#soundIconOn');
 const soundIconOff = document.querySelector('#soundIconOff');
 const helpDialog = document.querySelector('#helpDialog');
+const leaderboardDialog = document.querySelector('#leaderboardDialog');
+const leaderboardBtn = document.querySelector('#leaderboardBtn');
+const gameOverLeaderboardBtn = document.querySelector('#gameOverLeaderboardBtn');
+const closeLeaderboardBtn = document.querySelector('#closeLeaderboard');
+const lbTabs = Array.from(document.querySelectorAll('.lb-tab'));
+const lbMyRankEl = document.querySelector('#lbMyRank');
+const lbMyGlobalBestEl = document.querySelector('#lbMyGlobalBest');
+const lbMyLocalBestEl = document.querySelector('#lbMyLocalBest');
+const lbProfileForm = document.querySelector('#lbProfileForm');
+const lbProfileInput = document.querySelector('#lbProfileInput');
+const lbStatusEl = document.querySelector('#lbStatus');
+const lbListEl = document.querySelector('#lbList');
+const gameOverNameForm = document.querySelector('#gameOverNameForm');
+const gameOverNameInput = document.querySelector('#gameOverNameInput');
+const gameOverSubmitStatus = document.querySelector('#gameOverSubmitStatus');
+const adGameOverSlot = document.querySelector('#adGameOverSlot');
+const adBannerSlot = document.querySelector('#adBannerSlot');
 
 // Persistence helpers
 function readStorage(key, fallback) {
@@ -68,80 +90,30 @@ let activeDrag = null;
 let suppressClickUntil = 0;
 let dragGhostEl = null;
 
+// Window State
+let windowState = 'normal';
+let windowResizeTrackId = 0;
+
 // Subsystems
+initAnalytics();
+initAdSense();
 const sound = new SoundEngine(readStorage(STORAGE_KEYS.SOUND, '1') !== '0');
-let usingWebGL = false;
+const renderer = new BoardRenderer2D({ stageEl: boardStageEl });
+const leaderboard = new LeaderboardClient('block-puzzle');
 
-const sceneManager = new SceneManager({
-  stageEl: boardStageEl,
-  onContextLost: () => {
-    usingWebGL = false;
-    updateRendererMode();
-    contextBannerEl.classList.remove('hidden');
-    syncFallbackBoard();
-  },
-  onContextRestored: () => {
-    usingWebGL = true;
-    updateRendererMode();
-    contextBannerEl.classList.add('hidden');
-    sceneManager.syncBoard(grid, colorGrid);
-  },
-});
+// Leaderboard & Telemetry State
+let placementsCount = 0;
+let leaderboardPeriod = 'all';
+let pendingSubmission = null;
+let lbRefreshTimer = null;
+let hasStartedRun = false;
 
-// Initialize Sound UI
+// Sound UI
 function updateSoundUI() {
   soundIconOn.classList.toggle('hidden', !sound.enabled);
   soundIconOff.classList.toggle('hidden', sound.enabled);
   soundBtn.setAttribute('aria-pressed', String(sound.enabled));
   soundBtn.setAttribute('aria-label', sound.enabled ? 'Mute sound' : 'Enable sound');
-}
-
-function updateRendererMode() {
-  boardFallbackEl.classList.toggle('hidden', usingWebGL);
-  rendererBadgeEl.textContent = usingWebGL ? '3D' : '2D';
-}
-
-// 2D Fallback Board
-function buildFallbackBoard() {
-  boardFallbackEl.innerHTML = '';
-  const frag = document.createDocumentFragment();
-  for (let y = 0; y < BOARD_SIZE; y++) {
-    for (let x = 0; x < BOARD_SIZE; x++) {
-      const cell = document.createElement('button');
-      cell.type = 'button';
-      cell.className = 'cell';
-      cell.dataset.x = String(x);
-      cell.dataset.y = String(y);
-      cell.setAttribute('role', 'gridcell');
-      cell.setAttribute('aria-label', `Row ${y + 1}, column ${x + 1}`);
-      frag.appendChild(cell);
-    }
-  }
-  boardFallbackEl.appendChild(frag);
-}
-
-function syncFallbackBoard(previewPositions = null, valid = true, wouldClearSet = null) {
-  if (usingWebGL) return;
-  const cells = boardFallbackEl.children;
-  for (let i = 0; i < cells.length; i++) {
-    const cell = cells[i];
-    const x = Number(cell.dataset.x);
-    const y = Number(cell.dataset.y);
-    const occupied = grid[y][x];
-    cell.className = 'cell';
-    if (occupied) {
-      cell.classList.add('filled');
-      cell.style.setProperty('--cell-color', BLOCK_PALETTE[colorGrid[y][x]].hex);
-    } else {
-      cell.style.removeProperty('--cell-color');
-    }
-    if (wouldClearSet && wouldClearSet.has(`${y},${x}`)) {
-      cell.classList.add('would-clear');
-    }
-    if (previewPositions && previewPositions.some(([px, py]) => px === x && py === y)) {
-      cell.classList.add(valid ? 'preview' : 'invalid');
-    }
-  }
 }
 
 // Piece generation
@@ -220,12 +192,10 @@ function dealNewPieces() {
 
 function createPieceGridEl(piece) {
   const { width, height } = getShapeBounds(piece.shape);
-  const palette = BLOCK_PALETTE[piece.colorIndex];
   const gridBox = document.createElement('span');
   gridBox.className = 'piece-grid';
   gridBox.style.gridTemplateColumns = `repeat(${width}, auto)`;
-  gridBox.style.setProperty('--piece-color', palette.hex);
-  gridBox.style.setProperty('--piece-side', palette.side);
+  gridBox.style.setProperty('--piece-color', BLOCK_PALETTE[piece.colorIndex].hex);
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -238,21 +208,6 @@ function createPieceGridEl(piece) {
     }
   }
   return gridBox;
-}
-
-function createPieceVisualEl(piece) {
-  if (usingWebGL) {
-    const thumbUrl = sceneManager.renderPieceThumbnail(piece.shape, piece.colorIndex);
-    if (thumbUrl) {
-      const img = document.createElement('img');
-      img.className = 'piece-thumb';
-      img.src = thumbUrl;
-      img.alt = '';
-      img.draggable = false;
-      return img;
-    }
-  }
-  return createPieceGridEl(piece);
 }
 
 function renderTray() {
@@ -278,14 +233,13 @@ function renderTray() {
     }
 
     btn.setAttribute('aria-label', `Piece ${i + 1}${piece.used ? ' (used)' : ''}`);
-    btn.appendChild(createPieceVisualEl(piece));
+    btn.appendChild(createPieceGridEl(piece));
 
     btn.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (piece.used || gameEnded || activeDrag) return;
       e.preventDefault();
 
-      const rect = btn.getBoundingClientRect();
       activeDrag = {
         index: i,
         pointerId: e.pointerId,
@@ -294,7 +248,6 @@ function renderTray() {
         startY: e.clientY,
         moved: false,
         btnEl: btn,
-        originRect: rect,
       };
     });
 
@@ -309,7 +262,7 @@ function updateTrayHint() {
   if (gameEnded) {
     trayHintEl.textContent = 'Run complete';
   } else if (activeDrag && activeDrag.moved) {
-    trayHintEl.textContent = 'Release to place on board';
+    trayHintEl.textContent = 'Release to place on grid';
   } else if (selected !== null) {
     trayHintEl.textContent = 'Tap an empty cell to place (Esc to cancel)';
   } else {
@@ -317,47 +270,20 @@ function updateTrayHint() {
   }
 }
 
-// Coordinate conversion: center the piece on the pointer
 function getAnchorFromPoint(piece, clientX, clientY, pointerType) {
-  // Lift slightly on touch so the user's finger doesn't occlude the piece
-  const offsetY = pointerType === 'touch' ? -58 : 0;
-  const targetX = clientX;
-  const targetY = clientY + offsetY;
-
-  let raw = null;
-  if (usingWebGL) {
-    raw = sceneManager.screenToGrid(targetX, targetY);
-  } else {
-    const rect = boardFallbackEl.getBoundingClientRect();
-    if (
-      targetX >= rect.left - 36 &&
-      targetX <= rect.right + 36 &&
-      targetY >= rect.top - 36 &&
-      targetY <= rect.bottom + 36
-    ) {
-      const cellW = rect.width / BOARD_SIZE;
-      const cellH = rect.height / BOARD_SIZE;
-      raw = {
-        x: Math.floor((targetX - rect.left) / cellW),
-        y: Math.floor((targetY - rect.top) / cellH),
-      };
-    }
-  }
-
+  const offsetY = pointerType === 'touch' ? -56 : 0;
+  const raw = renderer.screenToGrid(clientX, clientY + offsetY);
   if (!raw) return null;
 
   const { width, height } = getShapeBounds(piece.shape);
-  const anchorX = raw.x - Math.floor(width / 2);
-  const anchorY = raw.y - Math.floor(height / 2);
-  return { x: anchorX, y: anchorY };
+  return {
+    x: raw.x - Math.floor(width / 2),
+    y: raw.y - Math.floor(height / 2),
+  };
 }
 
 function clearPreview() {
-  if (usingWebGL) {
-    sceneManager.setPreview(null, true, null);
-  } else {
-    syncFallbackBoard(null, true, null);
-  }
+  renderer.setPreview(null, true, null);
 }
 
 function showPreviewForPiece(piece, anchor) {
@@ -368,12 +294,7 @@ function showPreviewForPiece(piece, anchor) {
   const positions = piece.shape.map(([dx, dy]) => [anchor.x + dx, anchor.y + dy]);
   const valid = canPlace(piece.shape, anchor.x, anchor.y);
   const wouldClear = valid ? getWouldClearSet(piece.shape, anchor.x, anchor.y) : null;
-
-  if (usingWebGL) {
-    sceneManager.setPreview(positions, valid, wouldClear);
-  } else {
-    syncFallbackBoard(positions, valid, wouldClear);
-  }
+  renderer.setPreview(positions, valid, wouldClear);
 }
 
 function createDragGhost(piece, x, y) {
@@ -394,7 +315,6 @@ function removeDragGhost() {
   }
 }
 
-// Toast notifications
 function spawnToast(mainText, subText = '', variant = '') {
   const el = document.createElement('div');
   el.className = `toast ${variant}`.trim();
@@ -403,7 +323,6 @@ function spawnToast(mainText, subText = '', variant = '') {
   el.addEventListener('animationend', () => el.remove(), { once: true });
 }
 
-// Score animation
 function animateScoreTo(target) {
   if (scoreAnimRaf) cancelAnimationFrame(scoreAnimRaf);
   const start = displayedScore;
@@ -417,7 +336,7 @@ function animateScoreTo(target) {
   scoreEl.classList.add('bump');
   setTimeout(() => scoreEl.classList.remove('bump'), 180);
 
-  const duration = Math.min(360, 140 + diff * 3);
+  const duration = Math.min(340, 130 + diff * 3);
   const startTime = performance.now();
 
   const step = (now) => {
@@ -453,7 +372,6 @@ function updateStats(animateScore = false) {
   comboMobileEl.textContent = `${bestCombo}×`;
 }
 
-// Placement & Clearing Logic
 function placePiece(index, anchorX, anchorY) {
   const piece = pieces[index];
   if (!piece || piece.used || gameEnded) return false;
@@ -470,12 +388,16 @@ function placePiece(index, anchorX, anchorY) {
   }
 
   piece.used = true;
+  placementsCount += 1;
   let gained = placedCells.length;
   score += gained;
+  renderer.placeBlocks(placedCells);
 
-  if (usingWebGL) {
-    sceneManager.placeBlocks(placedCells, piece.colorIndex);
-  }
+  trackEvent('block_placed', {
+    cells_placed: placedCells.length,
+    placements_count: placementsCount,
+    score,
+  });
 
   // Detect full rows and columns
   const fullRows = [];
@@ -504,9 +426,7 @@ function placePiece(index, anchorX, anchorY) {
     bestCombo = Math.max(bestCombo, combo);
 
     const clearedKeys = Array.from(cleared);
-    if (usingWebGL) {
-      sceneManager.clearLines(clearedKeys, combo);
-    }
+    renderer.clearLines(clearedKeys, combo);
 
     for (const key of clearedKeys) {
       const [r, c] = key.split(',').map(Number);
@@ -514,6 +434,21 @@ function placePiece(index, anchorX, anchorY) {
     }
 
     sound.playClear(combo);
+
+    trackEvent('line_cleared', {
+      lines_this_clear: combo,
+      total_lines: lines,
+      cells_cleared: cleared.size,
+      points_earned: bonus,
+    });
+
+    if (combo >= 2) {
+      trackEvent('combo_achieved', {
+        combo_count: combo,
+        best_combo: bestCombo,
+        points_earned: gained,
+      });
+    }
 
     if (combo >= 3) {
       spawnToast(`${combo}× COMBO!`, `+${gained} PTS`, 'mega');
@@ -527,8 +462,13 @@ function placePiece(index, anchorX, anchorY) {
   }
 
   clearPreview();
-  if (!usingWebGL) syncFallbackBoard();
   updateStats(true);
+
+  trackEvent('score_updated', {
+    score,
+    best_score: best,
+    points_earned: gained,
+  });
 
   if (pieces.every((p) => p.used)) {
     dealNewPieces();
@@ -561,42 +501,183 @@ function triggerGameOver() {
   finalComboEl.textContent = `${bestCombo}×`;
   gameOverEl.classList.remove('hidden');
   updateTrayHint();
+
+  trackEvent('game_over', {
+    final_score: score,
+    best_score: best,
+    lines_cleared: lines,
+    max_combo: bestCombo,
+    placements_count: placementsCount,
+    is_new_record: isNewBest,
+  });
+
+  mountAdSlot(adGameOverSlot, AD_SLOTS.gameOver);
+
+  const metadata = {
+    placementsCount,
+    linesCleared: lines,
+    maxCombo: bestCombo,
+  };
+  pendingSubmission = { score, metadata };
+  const existingName = getPlayerName();
+  gameOverSubmitStatus.classList.add('hidden');
+
+  if (score > 0) {
+    if (existingName) {
+      gameOverNameForm.classList.add('hidden');
+      submitScoreFlow(score, metadata, existingName);
+    } else {
+      gameOverNameForm.classList.remove('hidden');
+    }
+  } else {
+    gameOverNameForm.classList.add('hidden');
+  }
 }
 
-function restartGame() {
+async function submitScoreFlow(submitScore, metadata, displayName) {
+  gameOverSubmitStatus.textContent = 'Submitting score to Global Leaderboard…';
+  gameOverSubmitStatus.classList.remove('hidden');
+
+  const res = await leaderboard.submitScore({ score: submitScore, metadata, displayName });
+  trackEvent('leaderboard_score_submit', {
+    score: submitScore,
+    status: res.ok ? 'success' : (res.reason || 'error'),
+  });
+
+  if (res.ok) {
+    gameOverSubmitStatus.textContent = `✓ Submitted as ${res.displayName}`;
+  } else if (res.reason === 'unconfigured') {
+    gameOverSubmitStatus.classList.add('hidden');
+  } else {
+    gameOverSubmitStatus.textContent = 'Saved locally (global leaderboard offline)';
+  }
+}
+
+function startLeaderboardAutoRefresh() {
+  stopLeaderboardAutoRefresh();
+  lbRefreshTimer = window.setInterval(() => {
+    if (leaderboardDialog.open && !document.hidden) {
+      loadLeaderboard({ silent: true });
+    }
+  }, 20000);
+}
+
+function stopLeaderboardAutoRefresh() {
+  if (lbRefreshTimer) {
+    clearInterval(lbRefreshTimer);
+    lbRefreshTimer = null;
+  }
+}
+
+function openLeaderboard() {
+  lbProfileInput.value = getPlayerName();
+  lbMyLocalBestEl.textContent = String(best);
+  if (!leaderboardDialog.open && typeof leaderboardDialog.showModal === 'function') {
+    leaderboardDialog.showModal();
+  }
+  trackEvent('leaderboard_view', { period: leaderboardPeriod });
+  loadLeaderboard();
+  startLeaderboardAutoRefresh();
+}
+
+function closeLeaderboard() {
+  stopLeaderboardAutoRefresh();
+  if (leaderboardDialog.open) {
+    leaderboardDialog.close();
+  }
+}
+
+async function loadLeaderboard({ silent = false } = {}) {
+  if (!silent) {
+    lbStatusEl.textContent = 'Loading rankings…';
+    lbStatusEl.classList.remove('hidden');
+    lbListEl.innerHTML = '';
+    lbMyRankEl.textContent = '—';
+    lbMyGlobalBestEl.textContent = '0';
+  }
+
+  const data = await leaderboard.fetchRankings(leaderboardPeriod, 10);
+
+  if (!data.configured) {
+    lbStatusEl.textContent = 'Global leaderboard activates once Supabase env vars are configured.';
+    return;
+  }
+  if (data.offline) {
+    lbStatusEl.textContent = 'Leaderboard temporarily unavailable. Local Best is still saved.';
+    return;
+  }
+
+  if (data.playerBest) {
+    lbMyRankEl.textContent = `#${data.playerBest.rank}`;
+    lbMyGlobalBestEl.textContent = Number(data.playerBest.score).toLocaleString();
+  }
+
+  if (data.top.length === 0) {
+    lbStatusEl.textContent = 'No scores yet for this period — be the first!';
+    return;
+  }
+
+  lbStatusEl.classList.add('hidden');
+  const myId = getPlayerId();
+  const medals = ['🥇', '🥈', '🥉'];
+
+  lbListEl.innerHTML = data.top
+    .map((entry) => {
+      const isMe = entry.playerId === myId;
+      const rankLabel = entry.rank <= 3 ? medals[entry.rank - 1] : `#${entry.rank}`;
+      const topClass = entry.rank <= 3 ? `is-top-${entry.rank}` : '';
+      const safeName = String(entry.displayName || 'Player').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+      return `
+        <li class="lb-row ${topClass} ${isMe ? 'is-me' : ''}">
+          <span class="lb-rank">${rankLabel}</span>
+          <span class="lb-player">${safeName}${isMe ? ' <em>(You)</em>' : ''}</span>
+          <strong class="lb-score">${Number(entry.score).toLocaleString()}</strong>
+        </li>
+      `;
+    })
+    .join('');
+}
+
+function restartGame({ isUserRestart = false } = {}) {
+  const previousScore = score;
   activeDrag = null;
   removeDragGhost();
-  if (usingWebGL) {
-    sceneManager.clearFloatingPiece();
-    sceneManager.setPreview(null, true, null);
-  }
 
   grid = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
   colorGrid = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(0));
   score = 0;
   lines = 0;
   bestCombo = 0;
+  placementsCount = 0;
   selected = null;
   gameEnded = false;
+  pendingSubmission = null;
   best = Number(readStorage(STORAGE_KEYS.BEST, 0)) || 0;
   runStartBest = best;
 
   gameOverEl.classList.add('hidden');
+  gameOverNameForm.classList.add('hidden');
+  gameOverSubmitStatus.classList.add('hidden');
   updateStats(false);
   dealNewPieces();
-  if (usingWebGL) {
-    sceneManager.syncBoard(grid, colorGrid);
-  } else {
-    syncFallbackBoard();
+  renderer.setPreview(null, true, null);
+  renderer.syncBoard(grid, colorGrid);
+
+  if (isUserRestart && hasStartedRun) {
+    trackEvent('game_restart', {
+      previous_score: previousScore,
+      best_score: best,
+    });
+  } else if (!hasStartedRun) {
+    hasStartedRun = true;
+    trackEvent('game_start', { best_score: best });
   }
+
+  leaderboard.startSession();
 }
 
-// Global Pointer Events for Smooth Drag-and-Drop & Parallax
+// Drag-and-Drop Pointer Handlers (Mouse & Touch)
 document.addEventListener('pointermove', (e) => {
-  if (usingWebGL && e.pointerType === 'mouse') {
-    sceneManager.setPointerParallax(e.clientX, e.clientY);
-  }
-
   if (activeDrag && e.pointerId === activeDrag.pointerId) {
     const dx = e.clientX - activeDrag.startX;
     const dy = e.clientY - activeDrag.startY;
@@ -608,21 +689,15 @@ document.addEventListener('pointermove', (e) => {
       updateTrayHint();
 
       const piece = pieces[activeDrag.index];
-      const offsetY = activeDrag.pointerType === 'touch' ? -58 : 0;
-      if (usingWebGL) {
-        sceneManager.startFloatingPiece(piece.shape, piece.colorIndex, e.clientX, e.clientY + offsetY);
-      } else {
-        createDragGhost(piece, e.clientX, e.clientY + offsetY);
-      }
+      const offsetY = activeDrag.pointerType === 'touch' ? -56 : 0;
+      createDragGhost(piece, e.clientX, e.clientY + offsetY);
     }
 
     if (activeDrag.moved) {
       e.preventDefault();
       const piece = pieces[activeDrag.index];
-      const offsetY = activeDrag.pointerType === 'touch' ? -58 : 0;
-      if (usingWebGL) {
-        sceneManager.updateFloatingPiece(e.clientX, e.clientY + offsetY);
-      } else if (dragGhostEl) {
+      const offsetY = activeDrag.pointerType === 'touch' ? -56 : 0;
+      if (dragGhostEl) {
         dragGhostEl.style.left = `${e.clientX}px`;
         dragGhostEl.style.top = `${e.clientY + offsetY}px`;
       }
@@ -632,7 +707,6 @@ document.addEventListener('pointermove', (e) => {
     return;
   }
 
-  // Hover preview when a piece is selected via tap
   if (selected !== null && !gameEnded && e.pointerType === 'mouse') {
     const piece = pieces[selected];
     if (piece && !piece.used) {
@@ -649,10 +723,6 @@ document.addEventListener('pointerup', (e) => {
   activeDrag = null;
   removeDragGhost();
 
-  if (usingWebGL) {
-    sceneManager.clearFloatingPiece();
-  }
-
   if (drag.moved) {
     suppressClickUntil = performance.now() + 260;
     const piece = pieces[drag.index];
@@ -665,7 +735,6 @@ document.addEventListener('pointerup', (e) => {
       renderTray();
     }
   } else {
-    // Treat as a tap/click to toggle piece selection
     sound.playClick();
     selected = selected === drag.index ? null : drag.index;
     clearPreview();
@@ -677,12 +746,11 @@ document.addEventListener('pointercancel', (e) => {
   if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
   activeDrag = null;
   removeDragGhost();
-  if (usingWebGL) sceneManager.clearFloatingPiece();
   clearPreview();
   renderTray();
 });
 
-// Tap-to-place on the board stage
+// Tap-to-place on board stage
 boardStageEl.addEventListener('click', (e) => {
   if (performance.now() < suppressClickUntil) return;
   if (selected === null || gameEnded) return;
@@ -698,12 +766,67 @@ boardStageEl.addEventListener('click', (e) => {
 // Controls
 document.querySelector('#restartBtn').addEventListener('click', () => {
   sound.playClick();
-  restartGame();
+  restartGame({ isUserRestart: true });
 });
 
 document.querySelector('#playAgainBtn').addEventListener('click', () => {
   sound.playClick();
-  restartGame();
+  restartGame({ isUserRestart: true });
+});
+
+leaderboardBtn.addEventListener('click', () => {
+  sound.playClick();
+  openLeaderboard();
+});
+
+gameOverLeaderboardBtn.addEventListener('click', () => {
+  sound.playClick();
+  openLeaderboard();
+});
+
+closeLeaderboardBtn.addEventListener('click', () => {
+  sound.playClick();
+  closeLeaderboard();
+});
+
+leaderboardDialog.addEventListener('close', () => {
+  stopLeaderboardAutoRefresh();
+});
+
+leaderboardDialog.addEventListener('click', (e) => {
+  if (e.target === leaderboardDialog) closeLeaderboard();
+});
+
+lbTabs.forEach((tab) => {
+  tab.addEventListener('click', () => {
+    leaderboardPeriod = tab.dataset.period || 'all';
+    lbTabs.forEach((t) => {
+      const active = t === tab;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', String(active));
+    });
+    trackEvent('leaderboard_view', { period: leaderboardPeriod });
+    loadLeaderboard();
+  });
+});
+
+lbProfileForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const saved = setPlayerName(lbProfileInput.value);
+  if (saved) {
+    lbProfileInput.value = saved;
+    lbStatusEl.textContent = `Saved player name: ${saved}`;
+    lbStatusEl.classList.remove('hidden');
+  }
+});
+
+gameOverNameForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const saved = setPlayerName(gameOverNameInput.value);
+  if (saved && pendingSubmission) {
+    gameOverNameForm.classList.add('hidden');
+    submitScoreFlow(pendingSubmission.score, pendingSubmission.metadata, saved);
+  }
 });
 
 soundBtn.addEventListener('click', () => {
@@ -730,7 +853,6 @@ document.querySelector('#gotItBtn').addEventListener('click', () => {
   helpDialog.close();
 });
 
-// Close dialog on backdrop click
 helpDialog.addEventListener('click', (e) => {
   if (e.target === helpDialog) helpDialog.close();
 });
@@ -742,7 +864,10 @@ document.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (key === 'r' && !e.metaKey && !e.ctrlKey) {
     sound.playClick();
-    restartGame();
+    restartGame({ isUserRestart: true });
+  } else if (key === 'l' && !e.metaKey && !e.ctrlKey) {
+    sound.playClick();
+    openLeaderboard();
   } else if (key === 'm' && !e.metaKey && !e.ctrlKey) {
     sound.setEnabled(!sound.enabled);
     writeStorage(STORAGE_KEYS.SOUND, sound.enabled ? '1' : '0');
@@ -754,14 +879,51 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// Window Management: Normal / Maximized
 let resizeRaf = 0;
 function scheduleResize() {
-  if (!usingWebGL || resizeRaf) return;
+  if (resizeRaf) return;
   resizeRaf = requestAnimationFrame(() => {
     resizeRaf = 0;
-    sceneManager.resize();
+    renderer.resize();
   });
 }
+
+function trackWindowResizeTransition(durationMs = 320) {
+  if (windowResizeTrackId) cancelAnimationFrame(windowResizeTrackId);
+  const start = performance.now();
+  const step = (now) => {
+    renderer.resize();
+    if (now - start < durationMs) {
+      windowResizeTrackId = requestAnimationFrame(step);
+    } else {
+      windowResizeTrackId = 0;
+      renderer.resize();
+    }
+  };
+  windowResizeTrackId = requestAnimationFrame(step);
+}
+
+function applyWindowState(nextState) {
+  if (nextState === windowState) return;
+
+  windowState = nextState;
+  gameWindowEl.dataset.windowState = nextState;
+  document.body.classList.toggle('window-maximized', nextState === 'maximized');
+
+  const isMax = nextState === 'maximized';
+  iconMaximize.classList.toggle('hidden', isMax);
+  iconRestore.classList.toggle('hidden', !isMax);
+  maximizeBtn.setAttribute('aria-label', isMax ? 'Restore game size' : 'Maximize game');
+  maximizeBtn.setAttribute('title', isMax ? 'Restore' : 'Maximize');
+
+  trackWindowResizeTransition();
+}
+
+maximizeBtn.addEventListener('click', () => {
+  sound.playClick();
+  applyWindowState(windowState === 'maximized' ? 'normal' : 'maximized');
+});
 
 window.addEventListener('resize', scheduleResize, { passive: true });
 window.addEventListener('orientationchange', () => {
@@ -772,6 +934,7 @@ let stageObserver = null;
 if (typeof ResizeObserver !== 'undefined') {
   stageObserver = new ResizeObserver(scheduleResize);
   stageObserver.observe(boardStageEl);
+  stageObserver.observe(gameWindowEl);
 }
 
 window.addEventListener('pagehide', () => {
@@ -783,11 +946,15 @@ window.addEventListener('pagehide', () => {
     cancelAnimationFrame(resizeRaf);
     resizeRaf = 0;
   }
+  if (windowResizeTrackId) {
+    cancelAnimationFrame(windowResizeTrackId);
+    windowResizeTrackId = 0;
+  }
   if (scoreAnimRaf) {
     cancelAnimationFrame(scoreAnimRaf);
     scoreAnimRaf = 0;
   }
-  sceneManager.dispose();
+  renderer.dispose();
   sound.dispose();
 });
 
@@ -796,31 +963,27 @@ function setLoadingProgress(percent, status) {
   if (loadingStatusEl && status) loadingStatusEl.textContent = status;
 }
 
-// Boot sequence with real milestone progress (no fake timers)
-setLoadingProgress(5, 'PREPARING BOARD');
-buildFallbackBoard();
+// Boot sequence
+setLoadingProgress(25, 'INITIALIZING 2D CANVAS');
 updateSoundUI();
-usingWebGL = sceneManager.init(setLoadingProgress);
-updateRendererMode();
-
-if (!usingWebGL) {
-  contextBannerEl.textContent = 'WebGL is unavailable on this browser/device — playing in 2D fallback mode.';
+const ready = renderer.init();
+if (!ready) {
   contextBannerEl.classList.remove('hidden');
 }
 
-setLoadingProgress(96, 'LOADING INITIAL PIECES');
+setLoadingProgress(75, 'LOADING BOARD & PIECES');
 restartGame();
+mountAdSlot(adBannerSlot, AD_SLOTS.banner);
 setLoadingProgress(100, 'READY');
 
 requestAnimationFrame(() => {
-  if (usingWebGL) sceneManager.resize();
+  renderer.resize();
   if (loadingScreenEl) {
     loadingScreenEl.setAttribute('aria-busy', 'false');
     loadingScreenEl.classList.add('is-done');
     loadingScreenEl.addEventListener('transitionend', () => loadingScreenEl.remove(), { once: true });
-    // Safety cleanup in case reduced motion skips transitionend
     setTimeout(() => {
       if (loadingScreenEl.parentNode) loadingScreenEl.remove();
-    }, 520);
+    }, 450);
   }
 });
