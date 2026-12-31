@@ -4,12 +4,25 @@ import { SoundEngine } from './audio.js';
 import { BoardRenderer2D } from './canvas/BoardRenderer2D.js';
 import { initAnalytics, trackEvent } from './services/analytics.js';
 import { LeaderboardClient, getPlayerId, getPlayerName, setPlayerName } from './services/leaderboard.js';
-import { AD_SLOTS, initAdSense, mountAdSlot } from './services/ads.js';
+import { AD_CONFIG } from './config/adConfig.js';
+import {
+  AD_SLOTS,
+  initializeAds,
+  isAdAvailable,
+  mountAdSlot,
+  recordCompletedSession,
+  registerAudioHooks,
+  showInterstitialAd,
+  showRewardedAd,
+} from './services/ads.js';
 
 // DOM Elements
 const loadingScreenEl = document.querySelector('#loadingScreen');
 const loadingFillEl = document.querySelector('#loadingFill');
+const loadingPercentEl = document.querySelector('#loadingPercent');
 const loadingStatusEl = document.querySelector('#loadingStatus');
+const loadingErrorEl = document.querySelector('#loadingError');
+const loadingRetryBtn = document.querySelector('#loadingRetryBtn');
 const gameWindowEl = document.querySelector('#gameWindow');
 const maximizeBtn = document.querySelector('#maximizeBtn');
 const iconMaximize = document.querySelector('#iconMaximize');
@@ -52,6 +65,9 @@ const gameOverNameInput = document.querySelector('#gameOverNameInput');
 const gameOverSubmitStatus = document.querySelector('#gameOverSubmitStatus');
 const adGameOverSlot = document.querySelector('#adGameOverSlot');
 const adBannerSlot = document.querySelector('#adBannerSlot');
+const rewardPanelEl = document.querySelector('#rewardPanel');
+const watchAdContinueBtn = document.querySelector('#watchAdContinueBtn');
+const rewardStatusEl = document.querySelector('#rewardStatus');
 
 // Persistence helpers
 function readStorage(key, fallback) {
@@ -96,17 +112,33 @@ let windowResizeTrackId = 0;
 
 // Subsystems
 initAnalytics();
-initAdSense();
+initializeAds();
 const sound = new SoundEngine(readStorage(STORAGE_KEYS.SOUND, '1') !== '0');
+let soundEnabledBeforeAd = null;
+registerAudioHooks({
+  onBeforeAd: () => {
+    soundEnabledBeforeAd = sound.enabled;
+    sound.setEnabled(false);
+  },
+  onAfterAd: () => {
+    if (soundEnabledBeforeAd !== null) {
+      sound.setEnabled(soundEnabledBeforeAd);
+      soundEnabledBeforeAd = null;
+    }
+  },
+});
 const renderer = new BoardRenderer2D({ stageEl: boardStageEl });
 const leaderboard = new LeaderboardClient('block-puzzle');
 
-// Leaderboard & Telemetry State
+// Leaderboard, Ad & Telemetry State
 let placementsCount = 0;
 let leaderboardPeriod = 'all';
 let pendingSubmission = null;
 let lbRefreshTimer = null;
 let hasStartedRun = false;
+let continueUsedThisRun = false;
+let sessionCountedForRun = false;
+let adInProgress = false;
 
 // Sound UI
 function updateSoundUI() {
@@ -501,6 +533,23 @@ function triggerGameOver() {
   finalComboEl.textContent = `${bestCombo}×`;
   gameOverEl.classList.remove('hidden');
   updateTrayHint();
+  if (!sessionCountedForRun) {
+    sessionCountedForRun = true;
+    recordCompletedSession();
+  }
+
+  // Rewarded Continue availability (once per run, never forced)
+  const canOfferContinue = !continueUsedThisRun;
+  rewardPanelEl.classList.toggle('hidden', !canOfferContinue);
+  if (canOfferContinue) {
+    rewardStatusEl.classList.add('hidden');
+    watchAdContinueBtn.disabled = false;
+    watchAdContinueBtn.textContent = '▶ Watch Ad to Continue';
+    if (!isAdAvailable('reward')) {
+      rewardStatusEl.textContent = 'Rewarded ads become active once AdSense H5 is configured.';
+      rewardStatusEl.classList.remove('hidden');
+    }
+  }
 
   trackEvent('game_over', {
     final_score: score,
@@ -649,6 +698,8 @@ function restartGame({ isUserRestart = false } = {}) {
   lines = 0;
   bestCombo = 0;
   placementsCount = 0;
+  continueUsedThisRun = false;
+  sessionCountedForRun = false;
   selected = null;
   gameEnded = false;
   pendingSubmission = null;
@@ -763,15 +814,76 @@ boardStageEl.addEventListener('click', (e) => {
   }
 });
 
+function grantContinueReward() {
+  if (continueUsedThisRun || !gameEnded) return;
+  continueUsedThisRun = true;
+
+  // Clear center 4x4 region to guarantee breathing room while preserving score/lines/combo
+  const clearSize = AD_CONFIG.rewardClearSize;
+  const start = Math.floor((BOARD_SIZE - clearSize) / 2);
+  for (let r = start; r < start + clearSize; r++) {
+    for (let c = start; c < start + clearSize; c++) {
+      grid[r][c] = 0;
+    }
+  }
+
+  gameEnded = false;
+  gameOverEl.classList.add('hidden');
+  dealNewPieces();
+  renderer.setPreview(null, true, null);
+  renderer.syncBoard(grid, colorGrid);
+  updateTrayHint();
+  spawnToast('SECOND CHANCE!', 'Center cleared — keep going', 'combo');
+}
+
 // Controls
+watchAdContinueBtn.addEventListener('click', () => {
+  if (adInProgress || continueUsedThisRun || !gameEnded) return;
+  sound.playClick();
+  adInProgress = true;
+  watchAdContinueBtn.disabled = true;
+  watchAdContinueBtn.textContent = 'Loading Ad…';
+  rewardStatusEl.textContent = 'Preparing rewarded ad…';
+  rewardStatusEl.classList.remove('hidden');
+
+  showRewardedAd({
+    onRewarded: () => {
+      rewardStatusEl.textContent = 'Reward claimed! Continuing game…';
+      grantContinueReward();
+    },
+    onUnavailable: (reason) => {
+      rewardStatusEl.textContent =
+        reason === 'unconfigured'
+          ? 'Ads are not configured yet. Please tap Play Again.'
+          : 'Ad unavailable right now. Please try again or tap Play Again.';
+      watchAdContinueBtn.disabled = false;
+      watchAdContinueBtn.textContent = '▶ Watch Ad to Continue';
+    },
+    onClosed: (rewarded) => {
+      adInProgress = false;
+      if (!rewarded && !continueUsedThisRun) {
+        watchAdContinueBtn.disabled = false;
+        watchAdContinueBtn.textContent = '▶ Watch Ad to Continue';
+      }
+    },
+  });
+});
+
 document.querySelector('#restartBtn').addEventListener('click', () => {
   sound.playClick();
   restartGame({ isUserRestart: true });
 });
 
 document.querySelector('#playAgainBtn').addEventListener('click', () => {
+  if (adInProgress) return;
   sound.playClick();
-  restartGame({ isUserRestart: true });
+  adInProgress = true;
+  showInterstitialAd({
+    onClosed: () => {
+      adInProgress = false;
+      restartGame({ isUserRestart: true });
+    },
+  });
 });
 
 leaderboardBtn.addEventListener('click', () => {
@@ -959,31 +1071,65 @@ window.addEventListener('pagehide', () => {
 });
 
 function setLoadingProgress(percent, status) {
-  if (loadingFillEl) loadingFillEl.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+  const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+  if (loadingFillEl) loadingFillEl.style.width = `${clamped}%`;
+  if (loadingPercentEl) loadingPercentEl.textContent = `${clamped}%`;
   if (loadingStatusEl && status) loadingStatusEl.textContent = status;
 }
 
-// Boot sequence
-setLoadingProgress(25, 'INITIALIZING 2D CANVAS');
-updateSoundUI();
-const ready = renderer.init();
-if (!ready) {
-  contextBannerEl.classList.remove('hidden');
+function showLoadingFailure() {
+  if (loadingStatusEl) loadingStatusEl.textContent = 'INITIALIZATION FAILED';
+  if (loadingErrorEl) loadingErrorEl.classList.remove('hidden');
+  if (loadingScreenEl) loadingScreenEl.setAttribute('aria-busy', 'false');
+  if (loadingRetryBtn) {
+    loadingRetryBtn.onclick = () => window.location.reload();
+  }
 }
 
-setLoadingProgress(75, 'LOADING BOARD & PIECES');
-restartGame();
-mountAdSlot(adBannerSlot, AD_SLOTS.banner);
-setLoadingProgress(100, 'READY');
-
-requestAnimationFrame(() => {
-  renderer.resize();
-  if (loadingScreenEl) {
-    loadingScreenEl.setAttribute('aria-busy', 'false');
-    loadingScreenEl.classList.add('is-done');
-    loadingScreenEl.addEventListener('transitionend', () => loadingScreenEl.remove(), { once: true });
-    setTimeout(() => {
-      if (loadingScreenEl.parentNode) loadingScreenEl.remove();
-    }, 450);
+// Boot sequence with real progress tracking
+const loadStartMs = performance.now();
+const loadTimeout = setTimeout(() => {
+  if (loadingScreenEl && !loadingScreenEl.classList.contains('is-done')) {
+    showLoadingFailure();
   }
-});
+}, 10000);
+
+trackEvent('loading_started');
+
+try {
+  setLoadingProgress(20, 'INITIALIZING 2D CANVAS');
+  updateSoundUI();
+  const ready = renderer.init();
+  if (!ready) {
+    contextBannerEl.classList.remove('hidden');
+  }
+
+  setLoadingProgress(60, 'BUILDING BOARD & PIECES');
+  restartGame();
+
+  setLoadingProgress(85, 'PREPARING SERVICES');
+  mountAdSlot(adBannerSlot, AD_SLOTS.banner);
+
+  setLoadingProgress(100, 'READY');
+  clearTimeout(loadTimeout);
+
+  trackEvent('loading_completed', {
+    load_duration_ms: Math.round(performance.now() - loadStartMs),
+  });
+
+  requestAnimationFrame(() => {
+    renderer.resize();
+    if (loadingScreenEl) {
+      loadingScreenEl.setAttribute('aria-busy', 'false');
+      loadingScreenEl.classList.add('is-done');
+      loadingScreenEl.addEventListener('transitionend', () => loadingScreenEl.remove(), { once: true });
+      setTimeout(() => {
+        if (loadingScreenEl.parentNode) loadingScreenEl.remove();
+      }, 480);
+    }
+  });
+} catch (err) {
+  clearTimeout(loadTimeout);
+  console.error('Block Puzzle initialization error:', err);
+  showLoadingFailure();
+}

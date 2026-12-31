@@ -9,14 +9,46 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" />
+  <!-- Google AdSense / H5 Games Ads -->
+<script async
+  src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8590257586735748"
+  crossorigin="anonymous">
+</script>
+
+<script>
+  window.adsbygoogle = window.adsbygoogle || [];
+
+  window.adBreak = window.adConfig = function (options) {
+    window.adsbygoogle.push(options);
+  };
+
+  // Initialize H5 Games Ads and preload advertisements
+  window.adConfig({
+    preloadAdBreaks: 'on'
+  });
+</script>
 </head>
 <body>
   <div id="loadingScreen" class="loading-screen" role="status" aria-live="polite" aria-busy="true">
+    <div class="loading-bg" aria-hidden="true">
+      <span class="bp-geo bp-geo-1"></span>
+      <span class="bp-geo bp-geo-2"></span>
+      <span class="bp-geo bp-geo-3"></span>
+      <span class="bp-geo bp-geo-4"></span>
+    </div>
     <div class="loading-card">
       <div class="loading-cube" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+      <span class="loading-brand">ARCADE STUDIO</span>
       <div class="loading-title">BLOCK <span>PUZZLE</span></div>
+      <div class="loading-progress-meta">
+        <span id="loadingStatus" class="loading-sub">INITIALIZING ENGINE</span>
+        <strong id="loadingPercent" class="loading-percent">0%</strong>
+      </div>
       <div class="loading-bar" aria-hidden="true"><span id="loadingFill"></span></div>
-      <div id="loadingStatus" class="loading-sub">INITIALIZING ENGINE</div>
+      <div id="loadingError" class="loading-error hidden">
+        <p>Could not initialize the game. Please reload.</p>
+        <button id="loadingRetryBtn" class="primary-btn" type="button">Retry</button>
+      </div>
     </div>
   </div>
 
@@ -158,6 +190,14 @@
               </div>
             </form>
             <p id="gameOverSubmitStatus" class="lb-submit-status hidden"></p>
+
+            <div id="rewardPanel" class="reward-panel">
+              <p class="reward-desc">Keep your score: clear the center 4×4 &amp; get fresh pieces</p>
+              <button id="watchAdContinueBtn" class="reward-btn full-width" type="button">
+                ▶ Watch Ad to Continue
+              </button>
+              <p id="rewardStatus" class="reward-status hidden" role="status" aria-live="polite"></p>
+            </div>
 
             <div class="over-actions">
               <button id="playAgainBtn" class="primary-btn full-width" type="button">
